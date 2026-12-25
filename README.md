@@ -3,6 +3,8 @@
 A Cloudflare Worker that reads the DMARC and SMTP TLS reports mail providers
 send about a domain, so nobody has to read them by hand.
 
+It emails only when something needs a person, and has a dashboard for the rest.
+
 Every 15 minutes it:
 
 1. Copies new mail from [Resend](https://resend.com) to R2.
@@ -16,6 +18,15 @@ Every 15 minutes it:
 | `likely_forwarded` | Our mail, relayed: an aligned signature survived             |
 | `unknown`          | An unauthorized sender or a spoofer                          |
 
+4. Emails about anything new that needs a person:
+   - our own mail fails DMARC, or passes on SPF alone
+   - a delivery to us fails TLS
+   - a mailing service sends as us without authorization
+   - reports stop, or cannot be read
+
+A problem that goes on is repeated weekly. Spoofed and forwarded mail is only on
+the dashboard.
+
 ## Deploy
 
 Each release has the built Worker as an npm package. Depend on it by URL, and
@@ -25,6 +36,7 @@ point Wrangler at it:
 name = "reports"
 main = "node_modules/email-reports/dist/index.js"
 compatibility_date = "2026-07-30"
+workers_dev = true
 
 [triggers]
 crons = ["*/15 * * * *"]
@@ -32,6 +44,16 @@ crons = ["*/15 * * * *"]
 [vars]
 # Mail to any other domain on the Resend account is left alone.
 REPORT_DOMAIN = "reports.example.com"
+ALERT_FROM = "alerts@reports.example.com"
+ALERT_TO = "you@example.com"
+# Domains the names of our own mail servers are under.
+OWN_SENDERS = "google.com amazonses.com"
+# Links the emails to the dashboard. Optional.
+DASHBOARD_URL = "https://reports.example.workers.dev"
+# The Cloudflare Access application in front of the dashboard. Until both are
+# set, the dashboard refuses everyone.
+ACCESS_TEAM_DOMAIN = "example.cloudflareaccess.com"
+ACCESS_AUD = "0123456789abcdef"
 
 [[r2_buckets]]
 binding = "RAW"
@@ -42,6 +64,9 @@ binding = "DB"
 database_name = "email-reports"
 migrations_dir = "node_modules/email-reports/migrations"
 ```
+
+Watch `heartbeat.finished_at` from outside: a Worker that has stopped cannot say
+so.
 
 `RESEND_API_KEY` is a secret, and needs full access: Resend has no narrower key
 that can read received mail.
@@ -57,6 +82,7 @@ that can read received mail.
 ## Layout
 
 - `crates/core`: reads and sorts reports. No Cloudflare in it.
+- `crates/dashboard`: renders the dashboard.
 - `crates/worker`: the Worker.
 - `migrations`: the D1 schema.
 - `e2e`: runs the built Worker in Cloudflare's runtime, with Resend and DNS

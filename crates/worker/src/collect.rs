@@ -18,7 +18,7 @@ const LOOKBACK_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 const PAGE_SIZE: &str = "100";
 
 /// Most pages listed in a run, at one request each.
-const MAX_PAGES: usize = 10;
+const MAX_PAGES: usize = 9;
 
 /// Most messages copied in a run, at two requests each.
 const MAX_COPIED: usize = 10;

@@ -13,6 +13,7 @@ const MIGRATIONS = new URL("../migrations", import.meta.url).pathname;
 const BUILD = new URL("../dist", import.meta.url).pathname;
 
 type Mail = {
+  created_at?: string;
   id: string;
   to: string[];
   received_for?: string[];
@@ -32,7 +33,12 @@ type RecordFields = {
   dkim?: string;
   ip?: string;
   signature?: string;
+  spf?: string;
+  spfDomain?: string;
+  spfResult?: string;
 };
+
+type Email = { from: string; subject: string; text: string; to: string[] };
 
 type Request = { authorization: string | null; url: URL };
 
@@ -262,7 +268,213 @@ test("tries a failed lookup again, but not forever", async () => {
   expect(await categories()).toEqual([{ category: "unknown" }]);
 });
 
+test("says nothing when nothing needs a person", async () => {
+  const { emails, query, run } = await start({
+    mail: [
+      report("passes", dmarc(record({ dkim: "pass", spf: "pass" }), 1)),
+      report("forwarded", dmarc(record({ signature: "pass" }), 2)),
+      report("spoofed", dmarc(record({ signature: "none" }), 3)),
+      report("spam"),
+      report("encrypted", tls(0)),
+    ],
+  });
+  await run();
+
+  expect(emails).toEqual([]);
+  expect(await query("SELECT id FROM heartbeat")).toEqual([{ id: 1 }]);
+});
+
+test("emails once about a TLS failure, until it is a week old", async () => {
+  const world: World = { mail: [report("a", tls())] };
+  const { emails, query, run } = await start(world);
+  await run();
+  await run();
+  expect(emails).toEqual([
+    {
+      from: "alerts@reports.example.com",
+      subject: "example.com: 1 delivery to us failed TLS",
+      text: expect.stringContaining(
+        "certificate-expired, reported by reporter",
+      ),
+      to: ["person@example.com"],
+    },
+  ]);
+
+  await query("UPDATE alerts SET notified_at = notified_at - 8 * 86400");
+  await run();
+  expect(emails).toHaveLength(2);
+});
+
+test("emails when mail from an address we authorized fails", async () => {
+  const { emails, run } = await start({
+    mail: [report("a", dmarc(record({ spfDomain: "send.example.com" })))],
+  });
+  await run();
+
+  expect(emails.map(({ subject }) => subject)).toEqual([
+    "example.com: 3 messages of our own failed DMARC",
+  ]);
+});
+
+test("emails when our sender's signature fails", async () => {
+  const { emails, run } = await start({
+    dns: named("mail-1.google.com"),
+    mail: [report("a", dmarc(record()))],
+  });
+  await run();
+
+  expect(emails.map(({ subject }) => subject)).toEqual([
+    "example.com: 3 messages of our own failed DMARC",
+  ]);
+});
+
+test("emails when DKIM fails on most mail that passes SPF", async () => {
+  const { emails, run } = await start({
+    mail: [
+      report(
+        "a",
+        dmarc(
+          record({ count: 5, spf: "pass" }) +
+            record({ count: 2, dkim: "pass", spf: "pass" }),
+        ),
+      ),
+    ],
+  });
+  await run();
+
+  expect(emails.map(({ subject }) => subject)).toEqual([
+    "example.com: DKIM failed on 5 messages that passed SPF",
+  ]);
+});
+
+test("emails once about a mailing service", async () => {
+  const { emails, query, run } = await start({
+    dns: named("o1.sendgrid.net"),
+    mail: [report("a", dmarc(record({ signature: "none" })))],
+  });
+  await run();
+  expect(emails.map(({ subject }) => subject)).toEqual([
+    "example.com: a mailing service sent 3 messages that failed DMARC",
+  ]);
+
+  await query("UPDATE alerts SET notified_at = notified_at - 8 * 86400");
+  await run();
+  expect(emails).toHaveLength(1);
+});
+
+test("emails when reports stop, or cannot be read", async () => {
+  const { emails, run } = await start({
+    mail: [
+      {
+        ...report("a", dmarc(record({ dkim: "pass" }))),
+        created_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+      },
+      report("b", attach("application/gzip", "bad.xml.gz", "<feedback>")),
+    ],
+  });
+  await run();
+
+  expect(emails).toHaveLength(1);
+  expect(emails[0]?.subject).toBe("2 email problems");
+  expect(emails[0]?.text).toContain("No DMARC report for two days");
+  expect(emails[0]?.text).toContain("b bad.xml.gz: not valid XML");
+});
+
+test("shows the page to those Access let in", async () => {
+  const { get, run } = await start({
+    mail: [
+      report("a", dmarc(record({ signature: "none" }), 1, recently())),
+      report("b", tls()),
+    ],
+  });
+  await run();
+
+  const { body, headers, status } = await get("/", await token());
+  expect(status).toBe(200);
+  expect(headers.get("content-security-policy")).toStartWith(
+    "default-src 'none'",
+  );
+  expect(body).toContain("192.0.2.1");
+  expect(body).toContain("Unknown sender");
+  expect(body).toContain("example.com: 1 delivery to us failed TLS");
+  expect((await get("/style.css", await token())).status).toBe(200);
+  expect((await get("/other", await token())).status).toBe(404);
+
+  const { body: other } = await get(
+    "/?domain=example.net&days=7",
+    await token(),
+  );
+  expect(other).not.toContain("192.0.2.1");
+});
+
+test("shows nothing to anyone else", async () => {
+  const { get } = await start({ mail: [] });
+  const [header, , signature] = (await token()).split(".");
+  const [, claims] = (await token({ aud: ["other"] })).split(".");
+
+  for (const refused of [
+    undefined,
+    "",
+    "a.b.c",
+    await token({ aud: ["other"] }),
+    await token({ exp: Date.now() / 1000 - 1 }),
+    await token({ iss: "https://other.example" }),
+    await token({}, { alg: "none" }),
+    await token({}, { kid: "other" }),
+    `${header}.${claims}.${signature}`,
+  ]) {
+    for (const path of ["/", "/style.css", "/other"]) {
+      expect((await get(path, refused)).status).toBe(403);
+    }
+  }
+});
+
+const KEYS = await crypto.subtle.generateKey(
+  {
+    hash: "SHA-256",
+    modulusLength: 2048,
+    name: "RSASSA-PKCS1-v1_5",
+    publicExponent: new Uint8Array([1, 0, 1]),
+  },
+  true,
+  ["sign", "verify"],
+);
+
+const PUBLIC_KEY = {
+  ...(await crypto.subtle.exportKey("jwk", KEYS.publicKey)),
+  kid: "key",
+};
+
+const token = async (claims = {}, header = {}) => {
+  const encode = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const signed = [
+    encode({ alg: "RS256", kid: "key", ...header }),
+    encode({
+      aud: ["dashboard"],
+      exp: Math.floor(Date.now() / 1000) + 60,
+      iss: "https://team.example",
+      ...claims,
+    }),
+  ].join(".");
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    KEYS.privateKey,
+    Buffer.from(signed),
+  );
+  return `${signed}.${Buffer.from(signature).toString("base64url")}`;
+};
+
+/** A day ago, in Unix time. */
+const recently = () => Math.floor(Date.now() / 1000) - 86_400;
+
+const named = (host: string): NonNullable<World["dns"]> => ({
+  "1.2.0.192.in-addr.arpa": { answers: [`${host}.`] },
+  [host]: { answers: ["192.0.2.1"] },
+});
+
 const start = async (world: World) => {
+  const emails: Email[] = [];
   const requests: Request[] = [];
   const worker = new Miniflare({
     workers: [
@@ -270,7 +482,13 @@ const start = async (world: World) => {
         config: {
           compatibilityDate: "2026-07-30",
           env: {
+            ACCESS_AUD: { type: "json", value: "dashboard" },
+            ACCESS_TEAM_DOMAIN: { type: "json", value: "team.example" },
+            ALERT_FROM: { type: "json", value: "alerts@reports.example.com" },
+            ALERT_TO: { type: "json", value: "person@example.com" },
+            DASHBOARD_URL: { type: "json", value: "https://dash.example" },
             DB: { type: "d1" },
+            OWN_SENDERS: { type: "json", value: "google.com" },
             RAW: { type: "r2" },
             REPORT_DOMAIN: { type: "json", value: "reports.example.com" },
             RESEND_API_KEY: { type: "json", value: "key" },
@@ -284,8 +502,11 @@ const start = async (world: World) => {
         },
         dev: {
           outboundService: {
-            handler: (request) => {
+            handler: async (request) => {
               const url = new URL(request.url);
+              if (request.method === "POST") {
+                emails.push((await request.json()) as Email);
+              }
               requests.push({
                 authorization: request.headers.get("authorization"),
                 url,
@@ -325,6 +546,18 @@ const start = async (world: World) => {
           }),
         ),
       );
+    },
+    emails,
+    get: async (path: string, token?: string) => {
+      const response = await fetch(new URL(path, await worker.ready), {
+        headers:
+          token === undefined ? {} : { "cf-access-jwt-assertion": token },
+      });
+      return {
+        body: await response.text(),
+        headers: response.headers,
+        status: response.status,
+      };
     },
     query: async (sql: string) => (await database.prepare(sql).all()).results,
     requests,
@@ -368,6 +601,9 @@ const respond = (
         ? new Response("gone", { status: 500 })
         : new Response(raw ?? `mail ${id}`);
     }
+    case "team.example": {
+      return Response.json({ keys: [PUBLIC_KEY] });
+    }
     case "cloudflare-dns.com": {
       const { answers, status } = dns[url.searchParams.get("name") ?? ""] ?? {};
       const type = Number(url.searchParams.get("type"));
@@ -392,7 +628,7 @@ const list = (mail: Mail[], pageSize: number, after: string | null) => {
     after === null ? 0 : mail.findIndex(({ id }) => id === after) + 1;
   return Response.json({
     data: mail.slice(start, start + pageSize).map(({ raw: _, ...email }) => ({
-      created_at: "2026-12-24 12:00:00.123456+00",
+      created_at: new Date().toISOString(),
       ...email,
     })),
     has_more: start + pageSize < mail.length,
@@ -425,14 +661,14 @@ const attach = (contentType: string, filename: string, body: string) =>
     "",
   ].join("\r\n");
 
-const dmarc = (records: string, id = 1) =>
+const dmarc = (records: string, id = 1, begin = 1_756_684_800) =>
   attach(
     "application/gzip",
     "report.xml.gz",
     `<?xml version="1.0"?><feedback>
       <report_metadata>
         <org_name>reporter</org_name><report_id>${id}</report_id>
-        <date_range><begin>1756684800</begin><end>1756771199</end></date_range>
+        <date_range><begin>${begin}</begin><end>${begin + 86_399}</end></date_range>
       </report_metadata>
       <policy_published><domain>example.com</domain><p>reject</p></policy_published>
       ${records}
@@ -444,12 +680,15 @@ const record = ({
   dkim = "fail",
   ip = "192.0.2.1",
   signature,
+  spf = "fail",
+  spfDomain = "bounce.example.net",
+  spfResult = "pass",
 }: RecordFields = {}) =>
   `<record>
     <row>
       <source_ip>${ip}</source_ip><count>${count}</count>
       <policy_evaluated>
-        <disposition>none</disposition><dkim>${dkim}</dkim><spf>fail</spf>
+        <disposition>none</disposition><dkim>${dkim}</dkim><spf>${spf}</spf>
       </policy_evaluated>
     </row>
     <identifiers><header_from>example.com</header_from></identifiers>
@@ -458,10 +697,11 @@ const record = ({
         <domain>example.com</domain><selector>s1</selector>
         <result>${signature ?? dkim}</result>
       </dkim>
+      <spf><domain>${spfDomain}</domain><result>${spfResult}</result></spf>
     </auth_results>
   </record>`;
 
-const tls = () =>
+const tls = (failures = 1) =>
   attach(
     "application/tlsrpt+gzip",
     "report.json.gz",
@@ -474,11 +714,14 @@ const tls = () =>
       policies: [
         {
           "failure-details": [
-            { "failed-session-count": 1, "result-type": "certificate-expired" },
+            {
+              "failed-session-count": failures,
+              "result-type": "certificate-expired",
+            },
           ],
           policy: { "policy-domain": "example.com", "policy-type": "sts" },
           summary: {
-            "total-failure-session-count": 1,
+            "total-failure-session-count": failures,
             "total-successful-session-count": 5,
           },
         },

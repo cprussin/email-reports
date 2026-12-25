@@ -1,6 +1,6 @@
 [package]
 name = "email-reports-worker"
-description = "Cloudflare Worker that collects and stores email authentication reports"
+description = "Cloudflare Worker that collects, stores and shows email authentication reports"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,9 +15,12 @@ categories = ["email", "wasm"]
 crate-type = ["cdylib"]
 
 [dependencies]
+data-encoding.workspace = true
 email-reports-core.workspace = true
+email-reports-dashboard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+web-sys.workspace = true
 worker.workspace = true
 
 [lints]

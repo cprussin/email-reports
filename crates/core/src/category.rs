@@ -1,6 +1,6 @@
 //! Sorts mail that failed DMARC by how much it matters.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::dmarc::is_under;
 
@@ -12,7 +12,7 @@ const KNOWN_FORWARDERS: &[(&str, &str)] = &[(
 )];
 
 /// What a batch of messages is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     /// DMARC passed.
