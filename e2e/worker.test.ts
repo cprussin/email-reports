@@ -2,6 +2,7 @@
 // and for DNS. Build it first, with `bun run build`.
 
 import { afterEach, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { Miniflare, Response } from "miniflare";
@@ -26,6 +27,9 @@ type World = {
   dns?: Record<string, { status?: number; answers?: string[] }>;
   mail: Mail[];
   pageSize?: number;
+  /** What Google says of whoever logs in. Absent if it refuses the code. */
+  google?: object;
+  isLoginUnset?: boolean;
 };
 
 type RecordFields = {
@@ -380,8 +384,9 @@ test("emails when reports stop, or cannot be read", async () => {
   expect(emails[0]?.text).toContain("b bad.xml.gz: not valid XML");
 });
 
-test("shows the page to those Access let in", async () => {
-  const { get, run } = await start({
+test("shows the dashboard to those who log in", async () => {
+  const { get, origin, run } = await start({
+    google: PERSON,
     mail: [
       report("a", dmarc(record({ signature: "none" }), 1, recently())),
       report("b", tls()),
@@ -389,80 +394,171 @@ test("shows the page to those Access let in", async () => {
   });
   await run();
 
-  const { body, headers, status } = await get("/", await token());
+  const login = await get("/login");
+  expect(login.status).toBe(303);
+  const to = new URL(login.headers.get("location") ?? "");
+  expect(to.origin + to.pathname).toBe(
+    "https://accounts.google.com/o/oauth2/v2/auth",
+  );
+  const { state = "", ...parameters } = Object.fromEntries(to.searchParams);
+  expect(state).toHaveLength(43);
+  expect(parameters).toEqual({
+    client_id: "client",
+    prompt: "select_account",
+    redirect_uri: `${origin}/callback`,
+    response_type: "code",
+    scope: "openid email",
+  });
+  expect(login.headers.get("set-cookie")).toBe(
+    `__Host-state=${state}; Max-Age=600; Path=/; HttpOnly; Secure; SameSite=Lax`,
+  );
+
+  const callback = await get(
+    `/callback?code=code&state=${state}`,
+    `__Host-state=${state}`,
+  );
+  expect(callback.status).toBe(303);
+  expect(callback.headers.get("location")).toBe("/");
+  const [cookie, ...attributes] = (
+    callback.headers.get("set-cookie") ?? ""
+  ).split("; ");
+  expect(attributes).toEqual([
+    "Max-Age=2592000",
+    "Path=/",
+    "HttpOnly",
+    "Secure",
+    "SameSite=Lax",
+  ]);
+
+  const { body, headers, status } = await get("/", `other=1; ${cookie}`);
   expect(status).toBe(200);
   expect(headers.get("content-security-policy")).toStartWith(
     "default-src 'none'",
   );
+  expect(headers.get("cache-control")).toBe("private, no-store");
   expect(body).toContain("192.0.2.1");
   expect(body).toContain("Unknown sender");
   expect(body).toContain("example.com: 1 delivery to us failed TLS");
-  expect((await get("/style.css", await token())).status).toBe(200);
-  expect((await get("/other", await token())).status).toBe(404);
+  expect((await get("/other", cookie)).status).toBe(404);
 
-  const { body: other } = await get(
-    "/?domain=example.net&days=7",
-    await token(),
-  );
+  const { body: other } = await get("/?domain=example.net&days=7", cookie);
   expect(other).not.toContain("192.0.2.1");
 });
 
-test("shows nothing to anyone else", async () => {
-  const { get } = await start({ mail: [] });
-  const [header, , signature] = (await token()).split(".");
-  const [, claims] = (await token({ aud: ["other"] })).split(".");
+test("logs out", async () => {
+  const { post } = await start({ mail: [] });
+  const { headers, status } = await post("/logout");
+  expect(status).toBe(303);
+  expect(headers.get("set-cookie")).toStartWith("__Host-session=; Max-Age=0;");
+});
 
-  for (const refused of [
-    undefined,
-    "",
-    "a.b.c",
-    await token({ aud: ["other"] }),
-    await token({ exp: Date.now() / 1000 - 1 }),
-    await token({ iss: "https://other.example" }),
-    await token({}, { alg: "none" }),
-    await token({}, { kid: "other" }),
-    `${header}.${claims}.${signature}`,
-  ]) {
-    for (const path of ["/", "/style.css", "/other"]) {
-      expect((await get(path, refused)).status).toBe(403);
-    }
+test("refuses a login that is not whole, or not for us", async () => {
+  const world: World = { google: PERSON, mail: [] };
+  const { get } = await start(world);
+  const refused = async (path: string, cookie: string, reason: string) => {
+    const { body, headers, status } = await get(path, cookie);
+    expect(status).toBe(401);
+    expect(headers.get("set-cookie")).toBeNull();
+    expect(body).toContain(reason);
+  };
+
+  for (const [path, cookie] of [
+    ["/callback?code=code&state=a", ""],
+    ["/callback?code=code&state=a", "__Host-state=b"],
+    ["/callback?code=code&state=", "__Host-state="],
+    ["/callback?code=code", "__Host-state=a"],
+    ["/callback?error=access_denied&state=a", "__Host-state=a"],
+    ["/callback?code=wrong&state=a", "__Host-state=a"],
+  ] as const) {
+    await refused(path, cookie, "did not work");
+  }
+  for (const [google, reason] of [
+    [{ ...PERSON, aud: "other" }, "did not work"],
+    [{ ...PERSON, email_verified: false }, "did not work"],
+    [{ ...PERSON, email: "stranger@example.com" }, "does not have access"],
+  ] as const) {
+    world.google = google;
+    await refused("/callback?code=code&state=a", "__Host-state=a", reason);
   }
 });
 
-const KEYS = await crypto.subtle.generateKey(
-  {
-    hash: "SHA-256",
-    modulusLength: 2048,
-    name: "RSASSA-PKCS1-v1_5",
-    publicExponent: new Uint8Array([1, 0, 1]),
-  },
-  true,
-  ["sign", "verify"],
-);
+test("shows only the login page to anyone else", async () => {
+  const { get } = await start({ mail: [] });
+  const later = Math.floor(Date.now() / 1000) + 60;
+  expect((await get("/", session({ expires: later }))).status).toBe(200);
 
-const PUBLIC_KEY = {
-  ...(await crypto.subtle.exportKey("jwk", KEYS.publicKey)),
-  kid: "key",
+  const [email, , signature] = session({ expires: later }).split(".");
+  for (const refused of [
+    "",
+    "__Host-session=",
+    "__Host-session=..",
+    `${email}.${later}`,
+    `${email}.${later}.`,
+    `${email}.${later + 1}.${signature}`,
+    session({ expires: later - 120 }),
+    session({ email: "stranger@example.com", expires: later }),
+    session({ expires: later, secret: "other" }),
+  ]) {
+    for (const path of ["/", "/other"]) {
+      const { body, status } = await get(path, refused);
+      expect(status).toBe(401);
+      expect(body).toContain("Sign in with Google");
+      expect(body).not.toContain("Needs attention");
+    }
+  }
+  expect((await get("/style.css")).status).toBe(200);
+});
+
+test("lets nobody in until login is set up", async () => {
+  const { get } = await start({ isLoginUnset: true, mail: [] });
+  const expires = Math.floor(Date.now() / 1000) + 60;
+  expect((await get("/")).status).toBe(401);
+  expect((await get("/", session({ expires }))).status).toBe(500);
+});
+
+const SECRET = "client secret";
+
+const PERSON = {
+  aud: "client",
+  email: "person@example.com",
+  email_verified: true,
 };
 
-const token = async (claims = {}, header = {}) => {
-  const encode = (value: object) =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-  const signed = [
-    encode({ alg: "RS256", kid: "key", ...header }),
-    encode({
-      aud: ["dashboard"],
-      exp: Math.floor(Date.now() / 1000) + 60,
-      iss: "https://team.example",
-      ...claims,
-    }),
-  ].join(".");
-  const signature = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    KEYS.privateKey,
-    Buffer.from(signed),
-  );
-  return `${signed}.${Buffer.from(signature).toString("base64url")}`;
+const session = ({
+  email = PERSON.email,
+  expires,
+  secret = SECRET,
+}: {
+  email?: string;
+  expires: number;
+  secret?: string;
+}) => {
+  const signed = `${Buffer.from(email).toString("base64url")}.${expires}`;
+  const signature = createHmac("sha256", secret)
+    .update(signed)
+    .digest("base64url");
+  return `__Host-session=${signed}.${signature}`;
+};
+
+/** Google's side of a login. */
+const exchange = ({ google }: World, url: URL, body: string): Response => {
+  const {
+    code,
+    redirect_uri: redirect,
+    ...form
+  } = Object.fromEntries(new URLSearchParams(body));
+  expect(url.href).toBe("https://oauth2.googleapis.com/token");
+  expect(redirect).toEndWith("/callback");
+  expect(form).toMatchObject({
+    client_id: "client",
+    client_secret: SECRET,
+    grant_type: "authorization_code",
+  });
+  if (google === undefined || code !== "code") {
+    return Response.json({ error: "invalid_grant" }, { status: 400 });
+  }
+  const claims = Buffer.from(JSON.stringify(google)).toString("base64url");
+  return Response.json({ id_token: `header.${claims}.signature` });
 };
 
 /** A day ago, in Unix time. */
@@ -482,9 +578,17 @@ const start = async (world: World) => {
         config: {
           compatibilityDate: "2026-07-30",
           env: {
-            ACCESS_AUD: { type: "json", value: "dashboard" },
-            ACCESS_TEAM_DOMAIN: { type: "json", value: "team.example" },
             ALERT_FROM: { type: "json", value: "alerts@reports.example.com" },
+            ...(world.isLoginUnset
+              ? {}
+              : {
+                  ALLOWED_EMAILS: {
+                    type: "json",
+                    value: "other@example.com Person@example.com",
+                  },
+                  GOOGLE_CLIENT_ID: { type: "json", value: "client" },
+                  GOOGLE_CLIENT_SECRET: { type: "json", value: SECRET },
+                }),
             ALERT_TO: { type: "json", value: "person@example.com" },
             DASHBOARD_URL: { type: "json", value: "https://dash.example" },
             DB: { type: "d1" },
@@ -504,6 +608,9 @@ const start = async (world: World) => {
           outboundService: {
             handler: async (request) => {
               const url = new URL(request.url);
+              if (url.hostname === "oauth2.googleapis.com") {
+                return exchange(world, url, await request.text());
+              }
               if (request.method === "POST") {
                 emails.push((await request.json()) as Email);
               }
@@ -534,6 +641,20 @@ const start = async (world: World) => {
     );
   }
 
+  const visit = async (path: string, init: RequestInit) => {
+    const response = await fetch(new URL(path, await worker.ready), {
+      ...init,
+      redirect: "manual",
+    });
+    return {
+      body: await response.text(),
+      headers: response.headers,
+      status: response.status,
+    };
+  };
+
+  const origin = (await worker.ready).origin;
+
   return {
     bucket: async () => {
       const bucket = await worker.getR2Bucket("RAW");
@@ -548,17 +669,9 @@ const start = async (world: World) => {
       );
     },
     emails,
-    get: async (path: string, token?: string) => {
-      const response = await fetch(new URL(path, await worker.ready), {
-        headers:
-          token === undefined ? {} : { "cf-access-jwt-assertion": token },
-      });
-      return {
-        body: await response.text(),
-        headers: response.headers,
-        status: response.status,
-      };
-    },
+    get: (path: string, cookie = "") => visit(path, { headers: { cookie } }),
+    origin,
+    post: (path: string) => visit(path, { method: "POST" }),
     query: async (sql: string) => (await database.prepare(sql).all()).results,
     requests,
     run: async () => {
@@ -600,9 +713,6 @@ const respond = (
       return broken.includes(id)
         ? new Response("gone", { status: 500 })
         : new Response(raw ?? `mail ${id}`);
-    }
-    case "team.example": {
-      return Response.json({ keys: [PUBLIC_KEY] });
     }
     case "cloudflare-dns.com": {
       const { answers, status } = dns[url.searchParams.get("name") ?? ""] ?? {};

@@ -7,6 +7,7 @@
   --baseline: #c2c2c2;
   --good: #006c10;
   --critical: #dc3c3d;
+  --accent: #1f66c1;
   --series-0: #257de0;
   --series-1: #f47230;
   --series-2: #00b894;
@@ -155,13 +156,13 @@ dd {
   --color: var(--series-2);
 }
 
-svg {
+svg:not(.logo) {
   display: block;
   min-width: 640px;
   width: 100%;
 }
 
-svg path {
+svg:not(.logo) path {
   fill: var(--color);
 }
 
@@ -236,4 +237,82 @@ th {
 
 details {
   margin-top: 8px;
+}
+
+footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.login {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.login main {
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: 16px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 8%);
+  max-width: 360px;
+  padding: 40px 32px 32px;
+  text-align: center;
+  width: 100%;
+}
+
+.envelope {
+  display: block;
+  height: 56px;
+  margin: 0 auto 16px;
+  width: 56px;
+}
+
+.envelope rect {
+  fill: var(--accent);
+}
+
+.envelope path {
+  fill: none;
+  stroke: #ffffff;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+}
+
+.refusal {
+  border-left: 3px solid var(--critical);
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+  padding-left: 12px;
+  text-align: left;
+}
+
+.google {
+  align-items: center;
+  border: 1px solid var(--baseline);
+  border-radius: 8px;
+  color: inherit;
+  display: flex;
+  font-weight: 500;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 24px;
+  padding: 10px 12px;
+  text-decoration: none;
+}
+
+.google:hover {
+  background: var(--page);
+}
+
+.google svg {
+  height: 20px;
+  width: 20px;
+}
+
+:is(a, select, button):focus-visible {
+  outline: 2px solid var(--series-0);
+  outline-offset: 2px;
 }

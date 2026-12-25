@@ -8,9 +8,9 @@ pub(crate) async fn get(url: &Url, headers: &[(&str, &str)]) -> Result<Response>
     send(Method::Get, url, headers, None).await
 }
 
-/// Posts JSON to `url`, failing unless the response is a success.
-pub(crate) async fn post(url: &Url, headers: &[(&str, &str)], json: &str) -> Result<Response> {
-    send(Method::Post, url, headers, Some(json)).await
+/// Posts `body` to `url`, failing unless the response is a success.
+pub(crate) async fn post(url: &Url, headers: &[(&str, &str)], body: &str) -> Result<Response> {
+    send(Method::Post, url, headers, Some(body)).await
 }
 
 async fn send(

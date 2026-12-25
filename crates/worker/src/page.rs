@@ -1,13 +1,15 @@
 //! Serves the dashboard.
 
 use email_reports_core::Problem;
-use email_reports_dashboard::{Data, Day, Filter, PERIODS, STYLE, Source, Tls, render};
+use email_reports_dashboard::{
+    Data, Day, Filter, PERIODS, Refusal, STYLE, Source, Tls, render, render_login,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use worker::d1::{D1Database, D1Type};
-use worker::{Env, Request, Response, Result, Url, console_warn};
+use worker::{Env, Method, Request, Response, Result, Url};
 
-use crate::{DATABASE, access, findings};
+use crate::{DATABASE, findings, login};
 
 const DEFAULT_DAYS: u16 = 30;
 
@@ -89,30 +91,51 @@ struct LastReport {
     at: Option<String>,
 }
 
-/// Answers a request, if Access has let its sender in.
+/// Answers a request. Those not logged in get only the login page.
 pub(crate) async fn serve(request: &Request, env: &Env) -> Result<Response> {
-    if let Err(error) = access::check(request, env).await {
-        console_warn!("access: {error}");
-        return Response::error("Not signed in through Cloudflare Access", 403);
-    }
-    let url = request.url()?;
-    let mut response = match url.path() {
-        "/" => {
-            let filter = filter(&url);
-            Response::from_html(render(&filter, &load(env, &filter).await?))?
-        }
-        "/style.css" => {
-            let response = Response::ok(STYLE)?;
-            response.headers().set("content-type", "text/css")?;
-            response
-        }
-        _ => Response::error("Not found", 404)?,
-    };
+    let mut response = respond(request, env).await?;
     let headers = response.headers_mut();
     headers.set("cache-control", "private, no-store")?;
     headers.set("content-security-policy", POLICY)?;
     headers.set("referrer-policy", "no-referrer")?;
     headers.set("x-content-type-options", "nosniff")?;
+    Ok(response)
+}
+
+async fn respond(request: &Request, env: &Env) -> Result<Response> {
+    let url = request.url()?;
+    match (request.method(), url.path()) {
+        (Method::Get, "/style.css") => {
+            let response = Response::ok(STYLE)?;
+            response.headers().set("content-type", "text/css")?;
+            Ok(response)
+        }
+        (Method::Get, "/login") => {
+            let (to, cookie) = login::start(&url, env)?;
+            redirect(to.as_str(), &cookie)
+        }
+        (Method::Get, login::CALLBACK) => match login::finish(request, &url, env).await? {
+            Ok(cookie) => redirect("/", &cookie),
+            Err(refusal) => login_page(Some(&refusal)),
+        },
+        (Method::Post, "/logout") => redirect("/", &login::log_out()),
+        _ if !login::is_logged_in(request, env)? => login_page(None),
+        (Method::Get, "/") => {
+            let filter = filter(&url);
+            Response::from_html(render(&filter, &load(env, &filter).await?))
+        }
+        _ => Response::error("Not found", 404),
+    }
+}
+
+fn login_page(refusal: Option<&Refusal>) -> Result<Response> {
+    Ok(Response::from_html(render_login(refusal))?.with_status(401))
+}
+
+fn redirect(to: &str, cookie: &str) -> Result<Response> {
+    let response = Response::empty()?.with_status(303);
+    response.headers().set("location", to)?;
+    response.headers().set("set-cookie", cookie)?;
     Ok(response)
 }
 

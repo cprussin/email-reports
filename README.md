@@ -50,10 +50,10 @@ ALERT_TO = "you@example.com"
 OWN_SENDERS = "google.com amazonses.com"
 # Links the emails to the dashboard. Optional.
 DASHBOARD_URL = "https://reports.example.workers.dev"
-# The Cloudflare Access application in front of the dashboard. Until both are
-# set, the dashboard refuses everyone.
-ACCESS_TEAM_DOMAIN = "example.cloudflareaccess.com"
-ACCESS_AUD = "0123456789abcdef"
+
+# Who can see the dashboard, separated by spaces.
+ALLOWED_EMAILS = "you@example.com"
+GOOGLE_CLIENT_ID = "123-abc.apps.googleusercontent.com"
 
 [[r2_buckets]]
 binding = "RAW"
@@ -70,6 +70,10 @@ so.
 
 `RESEND_API_KEY` is a secret, and needs full access: Resend has no narrower key
 that can read received mail.
+
+The dashboard's login needs a Google OAuth client, of type "Web application",
+with the redirect URI `https://<the Worker's address>/callback`. Its secret is
+the secret `GOOGLE_CLIENT_SECRET`; a new one logs everyone out.
 
 ## Develop
 
