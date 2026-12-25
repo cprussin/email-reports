@@ -1,0 +1,5 @@
+exclude = ["node_modules/**", "target/**"]
+
+[formatting]
+align_comments = false
+column_width = 80

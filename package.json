@@ -1,0 +1,30 @@
+{
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.8",
+    "@cprussin/tsconfig": "^5.0.0",
+    "@types/bun": "^1.4.4",
+    "miniflare": "^5.20261210.0",
+    "typescript": "^7.0.2"
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "license": "MIT",
+  "name": "email-reports",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cprussin/email-reports.git"
+  },
+  "scripts": {
+    "build": "rm -rf dist && (cd crates/worker && worker-build --release) && mkdir dist && cp -r crates/worker/build/*.js crates/worker/build/*.wasm crates/worker/build/snippets dist",
+    "fix": "cargo fmt --all && taplo fmt && sqlfluff fix migrations && biome check --write",
+    "test": "bun run test:lint && bun run test:rust && bun run build && bun run test:e2e",
+    "test:e2e": "bun test e2e",
+    "test:lint": "cargo fmt --all --check && taplo fmt --check && cargo deny check && cargo machete && typos && sqlfluff lint migrations && actionlint && zizmor --pedantic .github && biome check --error-on-warnings && tsc --noEmit",
+    "test:rust": "cargo clippy --workspace --all-targets --locked && cargo clippy --workspace --all-targets --locked --target wasm32-unknown-unknown && cargo doc --workspace --no-deps --locked && cargo test --workspace --locked"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

@@ -1,0 +1,7 @@
+.direnv/
+/crates/worker/build
+/dist
+/target
+*.tgz
+*.tsbuildinfo
+node_modules/

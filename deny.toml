@@ -1,0 +1,21 @@
+[graph]
+all-features = true
+targets = ["wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+# `worker` brings in `chrono`, which only it can replace.
+unmaintained = "workspace"
+yanked = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
+private = { ignore = true }
+
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"

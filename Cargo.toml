@@ -1,0 +1,72 @@
+[workspace]
+members = ["crates/core", "crates/worker"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+email-reports-core = { path = "crates/core" }
+encoding_rs = "0.8"
+flate2 = "1.1"
+mail-parser = "1.0"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
+thiserror = "2"
+unicode-general-category = "1.1"
+worker = { version = "0.10", features = ["d1"] }
+zip = { version = "9.10", default-features = false, features = [
+  "deflate-flate2",
+] }
+
+[workspace.lints.rust]
+missing_docs = "deny"
+unreachable_pub = "deny"
+unsafe_code = "forbid"
+unused = { level = "deny", priority = -1 }
+warnings = { level = "deny", priority = -2 }
+
+[workspace.lints.rustdoc]
+all = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+# Two versions of a transitive crate is the dependency tree's business.
+# cargo-deny reports it.
+multiple_crate_versions = "allow"
+# Contradicts rustc's `unreachable_pub`.
+redundant_pub_crate = "allow"
+
+# From `restriction`, which is not meant to be enabled whole. Reports are
+# written by strangers, so nothing they hold may panic or be cut short.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+dbg_macro = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+let_underscore_must_use = "deny"
+panic = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = "debuginfo"

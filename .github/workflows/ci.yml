@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: actionlint@1.7.12,cargo-deny@0.22.3,cargo-machete@0.10.1,taplo@0.10.0,typos@1.53.0,zizmor@1.33.1
+      - run: pipx install sqlfluff==4.6.0
+      - run: bun install --frozen-lockfile
+      - run: bun run test:lint
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: bun run test:rust
+
+  worker:
+    name: Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install worker-build --version 0.10.0 --locked
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run test:e2e
+      - run: bun pm pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: email-reports-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes the built Worker when package.json has a new version.
+  release:
+    name: Release
+    if: github.event_name == 'push'
+    needs: [lint, rust, worker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # Creates the release and its tag.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - run: |
+          package=$(echo email-reports-*.tgz)
+          tag=v${package#email-reports-}
+          tag=${tag%.tgz}
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY"; then
+            gh release create "$tag" "$package" --generate-notes \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
