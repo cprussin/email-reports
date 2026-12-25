@@ -30,8 +30,9 @@ jobs:
           bun-version: 1.4.5
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: actionlint@1.7.12,cargo-deny@0.22.3,cargo-machete@0.10.1,taplo@0.10.0,typos@1.53.0,zizmor@1.33.1
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1,taplo@0.10.0,typos@1.53.0,zizmor@1.33.1
       - run: pipx install sqlfluff==4.6.0
+      - run: GOBIN="$HOME/.cargo/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: bun install --frozen-lockfile
       - run: bun run test:lint
         env:
