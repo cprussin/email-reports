@@ -445,6 +445,149 @@ test("shows the dashboard to those who log in", async () => {
   expect(other).not.toContain("192.0.2.1");
 });
 
+test("drills down from the overview to a report and its sender", async () => {
+  const { get, run } = await start({
+    dns: named("mail.example.org"),
+    mail: [
+      report(
+        "a",
+        dmarc(
+          record({ signature: "none" }) +
+            record({ count: 40, dkim: "pass", ip: "192.0.2.2" }),
+          1,
+          recently(),
+        ),
+      ),
+      report(
+        "b",
+        dmarc(record({ dkim: "pass", ip: "192.0.2.2" }), 2, recently()),
+      ),
+      report("c", tls(2, recently())),
+    ],
+  });
+  await run();
+  const cookie = session({ expires: Math.floor(Date.now() / 1000) + 60 });
+  const page = async (path: string) => {
+    const { body, status } = await get(path, cookie);
+    expect(status).toBe(200);
+    return body;
+  };
+
+  const overview = await page("/");
+  expect(overview).toContain('href="/reports/a/dmarc/0"');
+  expect(overview).toContain('href="/sender?days=30&amp;ip=192.0.2.1"');
+  expect(overview).toContain('href="/reports/c/tls/0"');
+
+  const dmarcReport = await page("/reports/a/dmarc/0");
+  expect(dmarcReport).toContain("reporter on example.com");
+  expect(dmarcReport).toContain("mail.example.org");
+  expect(dmarcReport).toContain("Nothing shows that this is example.com");
+  expect(dmarcReport).toContain("40 messages");
+  expect(dmarcReport).toContain("93%");
+  expect(dmarcReport).toContain('href="/raw/a"');
+
+  const tlsReport = await page("/reports/c/tls/0");
+  expect(tlsReport).toContain("certificate-expired");
+  expect(tlsReport).toContain("5 sessions were encrypted as asked, and 2");
+
+  const failing = await page("/senders");
+  expect(failing).toContain("192.0.2.1");
+  expect(failing).not.toContain("192.0.2.2");
+  expect(await page("/senders?show=all")).toContain("192.0.2.2");
+
+  const sender = await page("/sender?ip=192.0.2.2");
+  expect(sender).toContain('href="/reports/a/dmarc/0"');
+  expect(sender).toContain('href="/reports/b/dmarc/0"');
+  expect(sender).toContain("43");
+  expect(sender).not.toContain("192.0.2.1");
+});
+
+test("lists the reports that match", async () => {
+  const day = (days: number) => recently() - days * 86_400;
+  const { get, run } = await start({
+    mail: [
+      report("a", dmarc(record(), 1, day(0))),
+      report("b", dmarc(record({ dkim: "pass" }), 2, day(1))),
+      report("c", dmarc(record(), 3, day(40))),
+      report("d", tls(0, day(0))),
+    ],
+  });
+  await run();
+  const cookie = session({ expires: Math.floor(Date.now() / 1000) + 60 });
+  const listed = async (query: string) => {
+    const { body, status } = await get(`/reports?${query}`, cookie);
+    expect(status).toBe(200);
+    return [...body.matchAll(/href="\/reports\/(\w+)\//gu)]
+      .map(([, id]) => id)
+      .toSorted()
+      .join(" ");
+  };
+  const date = new Date(day(1) * 1000).toISOString().slice(0, 10);
+
+  expect(await listed("")).toBe("a b d");
+  expect(await listed("days=90")).toBe("a b c d");
+  expect(await listed("days=1000&page=x")).toBe("a b d");
+  expect(await listed("kind=dmarc")).toBe("a b");
+  expect(await listed("kind=tls")).toBe("d");
+  expect(await listed("show=failed")).toBe("a");
+  expect(await listed(`day=${date}`)).toBe("b");
+  expect(await listed("domain=example.com")).toBe("a b d");
+  expect(await listed("domain=example.net")).toBe("");
+  expect(await listed("page=1")).toBe("");
+});
+
+test("pages through reports", async () => {
+  const ids = Array.from({ length: 51 }, (_, index) => index + 1);
+  const { get, query } = await start({ mail: [] });
+  await query(
+    "INSERT INTO messages (id, received_at) VALUES ('a', unixepoch())",
+  );
+  await query(
+    `INSERT INTO dmarc_reports (id, message_id, org, report_id, domain, begin_at)
+    SELECT 'a/dmarc/' || value, 'a', 'reporter', value, 'example.com', unixepoch()
+    FROM json_each('${JSON.stringify(ids)}')`,
+  );
+  const cookie = session({ expires: Math.floor(Date.now() / 1000) + 60 });
+  const count = (body: string) => body.split('href="/reports/a/').length - 1;
+
+  const { body: first } = await get("/reports", cookie);
+  expect(count(first)).toBe(50);
+  expect(first).toContain("Older");
+  const { body: second } = await get("/reports?page=1", cookie);
+  expect(count(second)).toBe(1);
+  expect(second).toContain("Newer");
+  expect(second).not.toContain("Older");
+});
+
+test("gives out a report's email only as a download, to those logged in", async () => {
+  const raw = dmarc(record());
+  const { get, run } = await start({ mail: [report("a", raw)] });
+  await run();
+  const cookie = session({ expires: Math.floor(Date.now() / 1000) + 60 });
+
+  const { body, headers } = await get("/raw/a", cookie);
+  expect(body).toBe(raw);
+  expect(headers.get("content-type")).toBe("message/rfc822");
+  expect(headers.get("content-disposition")).toBe(
+    'attachment; filename="a.eml"',
+  );
+  expect(headers.get("x-content-type-options")).toBe("nosniff");
+  expect((await get("/raw/a")).body).not.toContain("reporter");
+
+  for (const path of [
+    "/raw/",
+    "/raw/b",
+    "/raw/%22",
+    "/raw/a/b",
+    "/reports/",
+    "/reports/a",
+    "/reports/a/dmarc/9",
+    "/sender",
+  ]) {
+    expect((await get(path, cookie)).status).toBe(404);
+  }
+});
+
 test("logs out", async () => {
   const { post } = await start({ mail: [] });
   const { headers, status } = await post("/logout");
@@ -499,7 +642,15 @@ test("shows only the login page to anyone else", async () => {
     session({ email: "stranger@example.com", expires: later }),
     session({ expires: later, secret: "other" }),
   ]) {
-    for (const path of ["/", "/other"]) {
+    for (const path of [
+      "/",
+      "/other",
+      "/raw/a",
+      "/reports",
+      "/reports/a/dmarc/0",
+      "/sender?ip=192.0.2.1",
+      "/senders",
+    ]) {
       const { body, status } = await get(path, refused);
       expect(status).toBe(401);
       expect(body).toContain("Sign in with Google");
@@ -507,6 +658,7 @@ test("shows only the login page to anyone else", async () => {
     }
   }
   expect((await get("/style.css")).status).toBe(200);
+  expect((await get("/icon.svg")).status).toBe(200);
 });
 
 test("lets nobody in until login is set up", async () => {
@@ -811,14 +963,14 @@ const record = ({
     </auth_results>
   </record>`;
 
-const tls = (failures = 1) =>
+const tls = (failures = 1, begin = 1_756_684_800) =>
   attach(
     "application/tlsrpt+gzip",
     "report.json.gz",
     JSON.stringify({
       "date-range": {
-        "end-datetime": "2025-09-01T23:59:59Z",
-        "start-datetime": "2025-09-01T00:00:00Z",
+        "end-datetime": new Date((begin + 86_399) * 1000).toISOString(),
+        "start-datetime": new Date(begin * 1000).toISOString(),
       },
       "organization-name": "reporter",
       policies: [
