@@ -1,95 +1,17 @@
 //! Serves the dashboard.
 
-use email_reports_core::Problem;
 use email_reports_dashboard::{
-    Data, Day, Filter, PERIODS, Refusal, STYLE, Source, Tls, render, render_login,
+    Filter, ICON, Listing, PERIODS, Refusal, ReportKind, STYLE, render_dmarc, render_login,
+    render_missing, render_overview, render_reports, render_sender, render_senders, render_tls,
 };
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use worker::d1::{D1Database, D1Type};
 use worker::{Env, Method, Request, Response, Result, Url};
 
-use crate::{DATABASE, findings, login};
-
-const DEFAULT_DAYS: u16 = 30;
+use crate::queries::{self, Contents};
+use crate::{RAW, login, raw_key};
 
 /// No script runs, nothing outside loads, and no other site can frame it.
-const POLICY: &str = "default-src 'none'; style-src 'self'; form-action 'self'; \
+const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
     base-uri 'none'; frame-ancestors 'none'";
-
-/// Records in the filter, with the day each is about. Every query takes the
-/// days in ?1 and the domain in ?2.
-const RECORDS: &str = "WITH records AS (
-  SELECT dmarc_records.*,
-    date(coalesce(dmarc_reports.begin_at, messages.received_at), 'unixepoch') AS day
-  FROM dmarc_records
-  INNER JOIN dmarc_reports ON dmarc_records.report_id = dmarc_reports.id
-  INNER JOIN messages ON dmarc_reports.message_id = messages.id
-  WHERE day > date('now', '-' || ?1 || ' days')
-    AND (?2 IS NULL OR dmarc_records.domain = ?2)
-)";
-
-const DAYS: &str = ", days (date) AS (
-  SELECT date('now', '-' || (?1 - 1) || ' days')
-  UNION ALL
-  SELECT date(date, '+1 day') FROM days WHERE date < date('now')
-)
-SELECT date,
-  coalesce(sum(count) FILTER (WHERE category = 'pass'), 0) AS pass,
-  coalesce(sum(count) FILTER (WHERE category = 'known_forwarder'), 0) AS known_forwarder,
-  coalesce(sum(count) FILTER (WHERE category = 'likely_forwarded'), 0) AS likely_forwarded,
-  coalesce(sum(count) FILTER (
-    WHERE records.day IS NOT NULL AND (category = 'unknown' OR category IS NULL)
-  ), 0) AS unknown
-FROM days LEFT JOIN records ON records.day = days.date
-GROUP BY date ORDER BY date";
-
-const SOURCES: &str = "
-SELECT ip, max(hostnames ->> 0) AS hostname, max(vendor) AS vendor, domain,
-  category, sum(count) AS count,
-  coalesce(sum(count) FILTER (WHERE disposition = 'none'), 0) AS delivered,
-  max(day) AS last
-FROM records
-WHERE category IS NOT 'pass'
-GROUP BY ip, domain, category
-ORDER BY sum(count) DESC, ip LIMIT 100";
-
-const TLS: &str = "SELECT domain, sum(successes) AS successes,
-  sum(failures) AS failures,
-  (SELECT group_concat(DISTINCT detail.value ->> 'kind')
-    FROM tls_policies AS other, json_each(other.details) AS detail
-    INNER JOIN tls_reports ON other.report_id = tls_reports.id
-    INNER JOIN messages ON tls_reports.message_id = messages.id
-    WHERE other.domain = tls_policies.domain
-      AND messages.received_at > unixepoch() - ?1 * 86400) AS kinds
-FROM tls_policies
-INNER JOIN tls_reports ON tls_policies.report_id = tls_reports.id
-INNER JOIN messages ON tls_reports.message_id = messages.id
-WHERE messages.received_at > unixepoch() - ?1 * 86400
-  AND (?2 IS NULL OR domain = ?2)
-GROUP BY domain ORDER BY domain";
-
-const DOMAINS: &str = "SELECT domain FROM dmarc_records
-UNION SELECT domain FROM tls_policies ORDER BY domain";
-
-const PROBLEMS: &str = "SELECT date(messages.received_at, 'unixepoch') || ' '
-    || problems.message_id || ' ' || problems.label AS label, problems.reason
-FROM problems INNER JOIN messages ON problems.message_id = messages.id
-ORDER BY messages.received_at DESC LIMIT 20";
-
-const LAST_REPORT: &str = "SELECT date(max(messages.received_at), 'unixepoch') AS at
-FROM dmarc_reports
-INNER JOIN messages ON dmarc_reports.message_id = messages.id";
-
-#[derive(Deserialize)]
-struct Domain {
-    domain: String,
-}
-
-#[derive(Deserialize)]
-struct LastReport {
-    at: Option<String>,
-}
 
 /// Answers a request. Those not logged in get only the login page.
 pub(crate) async fn serve(request: &Request, env: &Env) -> Result<Response> {
@@ -105,11 +27,8 @@ pub(crate) async fn serve(request: &Request, env: &Env) -> Result<Response> {
 async fn respond(request: &Request, env: &Env) -> Result<Response> {
     let url = request.url()?;
     match (request.method(), url.path()) {
-        (Method::Get, "/style.css") => {
-            let response = Response::ok(STYLE)?;
-            response.headers().set("content-type", "text/css")?;
-            Ok(response)
-        }
+        (Method::Get, "/style.css") => typed(Response::ok(STYLE)?, "text/css"),
+        (Method::Get, "/icon.svg") => typed(Response::ok(ICON)?, "image/svg+xml"),
         (Method::Get, "/login") => {
             let (to, cookie) = login::start(&url, env)?;
             redirect(to.as_str(), &cookie)
@@ -120,12 +39,92 @@ async fn respond(request: &Request, env: &Env) -> Result<Response> {
         },
         (Method::Post, "/logout") => redirect("/", &login::log_out()),
         _ if !login::is_logged_in(request, env)? => login_page(None),
-        (Method::Get, "/") => {
-            let filter = filter(&url);
-            Response::from_html(render(&filter, &load(env, &filter).await?))
-        }
-        _ => Response::error("Not found", 404),
+        (Method::Get, path) => show(path, &url, env).await,
+        _ => missing(),
     }
+}
+
+/// Answers someone who is logged in.
+async fn show(path: &str, url: &Url, env: &Env) -> Result<Response> {
+    let filter = filter(url);
+    match path {
+        "/" => Response::from_html(render_overview(
+            &filter,
+            &queries::overview(env, &filter).await?,
+        )),
+        "/reports" => {
+            let listing = listing(url, filter);
+            Response::from_html(render_reports(
+                &listing,
+                &queries::reports(env, &listing).await?,
+            ))
+        }
+        "/senders" => {
+            let only_failures = parameter(url, "show").as_deref() != Some("all");
+            Response::from_html(render_senders(
+                &filter,
+                &queries::senders(env, &filter, only_failures).await?,
+            ))
+        }
+        "/sender" => match parameter(url, "ip") {
+            Some(ip) => Response::from_html(render_sender(
+                &filter,
+                &queries::sender(env, &filter, &ip).await?,
+            )),
+            None => missing(),
+        },
+        _ => {
+            if let Some(id) = path.strip_prefix("/reports/") {
+                report(env, id).await
+            } else if let Some(id) = path.strip_prefix("/raw/") {
+                raw(env, id).await
+            } else {
+                missing()
+            }
+        }
+    }
+}
+
+async fn report(env: &Env, id: &str) -> Result<Response> {
+    match queries::report(env, id).await? {
+        Some(Contents::Dmarc(report, records)) => {
+            Response::from_html(render_dmarc(&report, &records))
+        }
+        Some(Contents::Tls(report, policies)) => {
+            Response::from_html(render_tls(&report, &policies))
+        }
+        None => missing(),
+    }
+}
+
+/// The email a report came in. Always a download: a stranger wrote it.
+async fn raw(env: &Env, id: &str) -> Result<Response> {
+    let is_id = !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    if !is_id {
+        return missing();
+    }
+    let object = env.bucket(RAW)?.get(raw_key(id)).execute().await?;
+    let Some(body) = object.as_ref().and_then(worker::Object::body) else {
+        return missing();
+    };
+    let response = Response::from_bytes(body.bytes().await?)?;
+    response.headers().set(
+        "content-disposition",
+        &format!("attachment; filename=\"{id}.eml\""),
+    )?;
+    typed(response, "message/rfc822")
+}
+
+fn missing() -> Result<Response> {
+    Ok(Response::from_html(render_missing())?.with_status(404))
+}
+
+fn typed(response: Response, kind: &str) -> Result<Response> {
+    response.headers().set("content-type", kind)?;
+    Ok(response)
 }
 
 fn login_page(refusal: Option<&Refusal>) -> Result<Response> {
@@ -140,52 +139,35 @@ fn redirect(to: &str, cookie: &str) -> Result<Response> {
 }
 
 fn filter(url: &Url) -> Filter {
-    let value = |name| {
-        url.query_pairs()
-            .find(|(key, value)| key == name && !value.is_empty())
-            .map(|(_, value)| value.into_owned())
-    };
+    let default = Filter::default();
     Filter {
-        days: value("days")
+        days: parameter(url, "days")
             .and_then(|days| days.parse().ok())
             .filter(|days| PERIODS.contains(days))
-            .unwrap_or(DEFAULT_DAYS),
-        domain: value("domain"),
+            .unwrap_or(default.days),
+        domain: parameter(url, "domain"),
     }
 }
 
-async fn load(env: &Env, filter: &Filter) -> Result<Data> {
-    let database = env.d1(DATABASE)?;
-    let domains: Vec<Domain> = rows(&database, DOMAINS, &[]).await?;
-    let last_report: Vec<LastReport> = rows(&database, LAST_REPORT, &[]).await?;
-    let parameters = [
-        D1Type::Integer(filter.days.into()),
-        filter.domain.as_deref().map_or(D1Type::Null, D1Type::Text),
-    ];
-    Ok(Data {
-        domains: domains.into_iter().map(|row| row.domain).collect(),
-        findings: findings::list(env)
-            .await?
-            .into_iter()
-            .map(|row| row.finding)
-            .collect(),
-        days: rows::<Day>(&database, &format!("{RECORDS}{DAYS}"), &parameters).await?,
-        sources: rows::<Source>(&database, &format!("{RECORDS}{SOURCES}"), &parameters).await?,
-        tls: rows::<Tls>(&database, TLS, &parameters).await?,
-        problems: rows::<Problem>(&database, PROBLEMS, &[]).await?,
-        last_report: last_report.into_iter().find_map(|row| row.at),
-    })
+fn listing(url: &Url, filter: Filter) -> Listing {
+    Listing {
+        filter,
+        kind: match parameter(url, "kind").as_deref() {
+            Some("dmarc") => Some(ReportKind::Dmarc),
+            Some("tls") => Some(ReportKind::Tls),
+            _ => None,
+        },
+        day: parameter(url, "day"),
+        only_failures: parameter(url, "show").as_deref() == Some("failed"),
+        page: parameter(url, "page")
+            .and_then(|page| page.parse().ok())
+            .unwrap_or_default(),
+    }
 }
 
-async fn rows<T: DeserializeOwned>(
-    database: &D1Database,
-    sql: &str,
-    parameters: &[D1Type<'_>],
-) -> Result<Vec<T>> {
-    database
-        .prepare(sql)
-        .bind_refs(parameters)?
-        .all()
-        .await?
-        .results()
+/// A value from the query, unless it is empty.
+fn parameter(url: &Url, name: &str) -> Option<String> {
+    url.query_pairs()
+        .find(|(key, value)| key == name && !value.is_empty())
+        .map(|(_, value)| value.into_owned())
 }

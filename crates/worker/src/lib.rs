@@ -22,6 +22,7 @@ mod http;
 mod login;
 mod page;
 mod process;
+mod queries;
 mod sort;
 
 use worker::{

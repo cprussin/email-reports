@@ -40,7 +40,7 @@ pub struct Policy {
 }
 
 /// Sessions that failed one way.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Failure {
     /// The kind of failure, such as `certificate-expired`.
     pub kind: String,

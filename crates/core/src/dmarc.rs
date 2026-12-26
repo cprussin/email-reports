@@ -2,7 +2,7 @@
 
 use encoding_rs::{Encoding, UTF_8};
 use roxmltree::Node;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::text::one_line;
 
@@ -73,7 +73,7 @@ pub struct Record {
 }
 
 /// One DKIM signature and its result.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DkimAuth {
     /// The signing domain.
     pub domain: String,
@@ -84,7 +84,7 @@ pub struct DkimAuth {
 }
 
 /// One SPF check and its result.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SpfAuth {
     /// The domain checked.
     pub domain: String,
@@ -93,7 +93,7 @@ pub struct SpfAuth {
 }
 
 /// A reason for not applying the policy.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Override {
     /// The kind of reason, such as `forwarded`.
     pub kind: String,

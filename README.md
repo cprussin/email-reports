@@ -27,6 +27,14 @@ Every 15 minutes it:
 A problem that goes on is repeated weekly. Spoofed and forwarded mail is only on
 the dashboard.
 
+## Dashboard
+
+- **Overview**: what needs attention, failures by day, and each domain's results.
+- **Reports**: every report, by domain, period, type and result. Each opens to
+  what it says of each sender, why that passed or failed, and the email it came
+  in.
+- **Senders**: each address that sent as us, and everything reported about it.
+
 ## Deploy
 
 Each release has the built Worker as an npm package. Depend on it by URL, and

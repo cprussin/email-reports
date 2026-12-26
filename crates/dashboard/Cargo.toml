@@ -13,8 +13,10 @@ categories = ["email", "visualization"]
 
 [dependencies]
 email-reports-core.workspace = true
+form_urlencoded.workspace = true
 maud.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

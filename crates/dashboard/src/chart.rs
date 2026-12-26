@@ -1,8 +1,10 @@
-//! Stacked columns of failures by day, as SVG.
+//! Charts of messages by day, as SVG.
 
 use maud::{Html, html};
 
-use crate::{Day, FAILURES, label, number};
+use crate::Day;
+use crate::data::FAILURES;
+use crate::parts::{day as short, label, number};
 
 const WIDTH: f64 = 960.0;
 const HEIGHT: f64 = 240.0;
@@ -34,10 +36,11 @@ struct Part {
     is_top: bool,
 }
 
-pub(crate) fn render(days: &[Day]) -> Html {
+/// Stacked columns of failures. `link` is where each day's leads.
+pub(crate) fn render(days: &[Day], link: &dyn Fn(&str) -> String) -> Html {
     let most = days.iter().map(Day::failures).max().unwrap_or_default();
     if most == 0 {
-        return html! { p.muted { "None." } };
+        return html! { p.muted { "None in this period." } };
     }
     let top = round_up(most);
     let slot = (WIDTH - LEFT) / float(days.len());
@@ -51,7 +54,7 @@ pub(crate) fn render(days: &[Day]) -> Html {
             }
         }
         div.scroll {
-        svg viewBox={ "0 0 " (WIDTH) " " (HEIGHT) } role="img" aria-label="DMARC failures by day" {
+        svg.chart viewBox={ "0 0 " (WIDTH) " " (HEIGHT) } aria-label="DMARC failures by day" {
             @for (value, y) in [(top, TOP), (top.div_euclid(2), f64::midpoint(TOP, baseline))] {
                 @if value == top || top.is_multiple_of(2) {
                     line.grid x1=(LEFT) x2=(WIDTH) y1=(y) y2=(y) {}
@@ -61,7 +64,7 @@ pub(crate) fn render(days: &[Day]) -> Html {
             line.baseline x1=(LEFT) x2=(WIDTH) y1=(baseline) y2=(baseline) {}
             @for (index, day) in days.iter().enumerate() {
                 @let x = float(index).mul_add(slot, LEFT);
-                g.day tabindex="0" {
+                a.day href=[(day.failures() > 0).then(|| link(&day.date))] {
                     rect.hit x=(x) y=(TOP) width=(slot) height=(baseline - TOP) {}
                     @for part in parts(day, top) {
                         path class={ "series-" (part.class) }
@@ -71,7 +74,7 @@ pub(crate) fn render(days: &[Day]) -> Html {
                 }
                 @if index.is_multiple_of(label_every) {
                     text.axis x=(x + slot / 2.0) y=(HEIGHT - 6.0) text-anchor="middle" {
-                        (day.date.trim_start_matches(|c| c != '-').trim_start_matches('-'))
+                        (short(&day.date))
                     }
                 }
             }
@@ -90,7 +93,7 @@ pub(crate) fn render(days: &[Day]) -> Html {
                     tbody {
                         @for day in days.iter().rev().filter(|day| day.failures() > 0) {
                             tr {
-                                td { (day.date) }
+                                td { (short(&day.date)) }
                                 @for category in FAILURES {
                                     td.number { (number(day.of(category))) }
                                 }
@@ -103,6 +106,30 @@ pub(crate) fn render(days: &[Day]) -> Html {
     }
 }
 
+/// A line of every message, to go beside their total.
+pub(crate) fn spark(days: &[Day]) -> Html {
+    let total = |day: &Day| day.pass.saturating_add(day.failures());
+    let most = days.iter().map(total).max().unwrap_or_default();
+    let step = 100.0 / float(days.len().saturating_sub(1).max(1));
+    let points: Vec<_> = days
+        .iter()
+        .enumerate()
+        .map(|(index, day)| {
+            let y = (float(total(day)) / float(most)).mul_add(-20.0, 22.0);
+            format!("{:.1} {y:.1}", float(index) * step)
+        })
+        .collect();
+    let line = format!("M{}", points.join("L"));
+    html! {
+        @if most > 0 && days.len() > 1 {
+            svg.spark viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true" {
+                path.area d={ (line) "L100 24L0 24z" } {}
+                path.line d=(line) {}
+            }
+        }
+    }
+}
+
 fn describe(day: &Day) -> String {
     let counts: Vec<_> = FAILURES
         .iter()
@@ -110,9 +137,9 @@ fn describe(day: &Day) -> String {
         .map(|category| format!("{} {}", label(*category), number(day.of(*category))))
         .collect();
     if counts.is_empty() {
-        format!("{}: none", day.date)
+        format!("{}: no failures", short(&day.date))
     } else {
-        format!("{}: {}", day.date, counts.join(" · "))
+        format!("{}: {}", short(&day.date), counts.join(" · "))
     }
 }
 
@@ -208,8 +235,8 @@ mod tests {
     #[test]
     fn a_quiet_period_has_no_chart() {
         assert_eq!(
-            render(&[day(0, 0)]).into_string(),
-            "<p class=\"muted\">None.</p>"
+            render(&[day(0, 0)], &str::to_owned).into_string(),
+            "<p class=\"muted\">None in this period.</p>"
         );
     }
 }
