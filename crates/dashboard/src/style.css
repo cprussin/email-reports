@@ -103,6 +103,11 @@ code {
   color: var(--muted);
 }
 
+/* For lists, and phones' charts. */
+.narrow {
+  display: none;
+}
+
 .unseen {
   clip-path: inset(50%);
   height: 1px;
@@ -173,6 +178,7 @@ code {
   cursor: pointer;
   font: inherit;
   padding: 6px 0;
+  white-space: nowrap;
 }
 
 .bar button:hover {
@@ -392,7 +398,7 @@ section {
 .tiles {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   margin-bottom: 16px;
 }
 
@@ -442,17 +448,8 @@ a.tile:hover {
 
 /* Tables */
 
-.scroll {
-  overflow-x: auto;
-  position: relative;
-}
-
-p + .scroll {
+section > p + table {
   margin-top: 14px;
-}
-
-.inside p + .scroll {
-  margin-top: 0;
 }
 
 table {
@@ -464,9 +461,9 @@ th,
 td {
   border-top: 1px solid var(--grid);
   padding: 9px 16px 9px 0;
+  overflow-wrap: anywhere;
   text-align: left;
   vertical-align: top;
-  white-space: nowrap;
 }
 
 :is(th, td):last-child {
@@ -478,7 +475,17 @@ th {
   color: var(--muted);
   font-size: 13px;
   font-weight: 500;
+  overflow-wrap: normal;
   padding-top: 0;
+  white-space: nowrap;
+}
+
+td.day {
+  white-space: nowrap;
+}
+
+td.domain {
+  min-width: 11em;
 }
 
 .number {
@@ -673,8 +680,7 @@ th {
 }
 
 .chart {
-  display: block;
-  min-width: 640px;
+  font-size: 13px;
   width: 100%;
 }
 
@@ -684,12 +690,10 @@ th {
 
 .chart text {
   fill: var(--text);
-  font-size: 13px;
 }
 
 .chart .axis {
   fill: var(--muted);
-  font-size: 12px;
 }
 
 .grid {
@@ -751,6 +755,10 @@ section > details:not(.record) summary {
   cursor: pointer;
 }
 
+section > details[open]:not(.record) summary {
+  margin-bottom: 12px;
+}
+
 /* The login page */
 
 .login {
@@ -810,40 +818,164 @@ section > details:not(.record) summary {
   width: 20px;
 }
 
-@media (max-width: 640px) {
-  main {
-    padding: 16px 12px 32px;
+@media (max-width: 900px) {
+  .chart {
+    font-size: 17px;
   }
 
-  .bar > div {
-    gap: 0 12px;
-    padding: 0 12px;
+  .narrow:not(.chart) {
+    display: revert;
   }
 
-  .brand span {
+  /* Tables become lists. Each row is an item, laid out by what is in it. */
+
+  table,
+  tbody {
+    display: block;
+  }
+
+  thead {
     display: none;
   }
 
-  .bar nav a {
-    padding-left: 8px;
-    padding-right: 8px;
+  tr {
+    border-top: 1px solid var(--grid);
+    display: grid;
+    gap: 4px 12px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 0;
   }
 
-  section {
-    padding: 16px;
+  tr:first-child {
+    border-top: 0;
+    padding-top: 0;
   }
 
-  .tiles {
-    grid-template-columns: 1fr 1fr;
+  tr:last-child {
+    padding-bottom: 0;
   }
 
-  .tile .meter svg {
+  td,
+  td.domain {
+    border: 0;
+    min-width: 0;
+    padding: 0;
+  }
+
+  td:empty {
     display: none;
   }
 
-  .rows td:first-child div {
-    min-width: 130px;
-    white-space: normal;
+  td[data-label]::before {
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 13px;
+  }
+
+  :is(.reports, .senders) :is(.domain, .day, .total, .delivered) {
+    color: var(--muted);
+    font-size: 14px;
+  }
+
+  .reports tr {
+    grid-template-areas: "name result" "domain day" "total kind";
+  }
+
+  .senders tr {
+    grid-template-areas: "name total" "kind day" "domain delivered";
+  }
+
+  :is(.reports, .senders) td:first-child {
+    grid-area: name;
+  }
+
+  :is(.reports, .senders) .domain {
+    grid-area: domain;
+  }
+
+  :is(.reports, .senders) .day {
+    grid-area: day;
+    text-align: right;
+  }
+
+  :is(.reports, .senders) .kind {
+    grid-area: kind;
+  }
+
+  :is(.reports, .senders) .total {
+    grid-area: total;
+  }
+
+  .reports .result {
+    grid-area: result;
+  }
+
+  .reports .kind {
+    text-align: right;
+  }
+
+  .reports .total {
+    text-align: left;
+  }
+
+  .delivered {
+    grid-area: delivered;
+  }
+
+  .domains tr {
+    gap: 8px 12px;
+    grid-template-columns: repeat(4, minmax(0, auto));
+  }
+
+  .domains :is(td:first-child, .share) {
+    grid-column: 1 / -1;
+  }
+
+  .domains .number {
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+  }
+
+  .domains .share::before {
+    content: none;
+  }
+
+  .domains .meter svg {
+    flex: 1;
+  }
+
+  .checks td {
+    grid-column: 1 / -1;
+  }
+
+  .checks :is(td:first-child, .result) {
+    grid-column: auto;
+    grid-row: 1;
+  }
+
+  .checks td[data-label]::before {
+    margin-right: 8px;
+  }
+
+  .pairs tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pairs td[data-label] {
+    display: flex;
+    gap: 16px;
+    justify-content: space-between;
+    text-align: right;
+  }
+
+  .pairs td[data-label]::before {
+    flex: none;
+  }
+
+  /* Only a table needs its zeros. */
+  .pairs td.zero {
+    display: none;
   }
 
   .record summary {
@@ -859,12 +991,141 @@ section > details:not(.record) summary {
     grid-row: 1;
   }
 
+  .record summary > .verdicts {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
   .inside {
     margin-left: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  main {
+    padding: 16px 12px 32px;
+  }
+
+  .bar > div {
+    gap: 0 8px;
+    padding: 0 12px;
+  }
+
+  .brand span {
+    display: none;
+  }
+
+  .bar nav {
+    gap: 0;
+  }
+
+  .bar nav a {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  section {
+    padding: 16px;
+  }
+
+  /* Filters fill the width, with room for a thumb. */
+
+  .controls,
+  .choice,
+  .menu {
+    flex: 1 1 100%;
+  }
+
+  .choice a {
+    flex: 1;
+    padding: 8px 4px;
+    text-align: center;
+  }
+
+  .menu summary {
+    display: flex;
+    justify-content: space-between;
+    padding: 9px 12px;
   }
 
   .menu ul {
     left: 0;
-    right: auto;
+  }
+
+  .menu li a {
+    overflow-wrap: anywhere;
+    padding: 10px;
+    white-space: normal;
+  }
+
+  .tiles {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .tile {
+    padding: 14px;
+  }
+
+  .tile:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .tiles:has(> :nth-child(3):last-child) {
+    gap: 8px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tiles:has(> :nth-child(3):last-child) .tile {
+    grid-column: auto;
+    padding: 12px;
+  }
+
+  .tiles:has(> :nth-child(3):last-child) strong {
+    font-size: 21px;
+    margin-top: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .tile .meter svg {
+    display: none;
+  }
+
+  .facts {
+    gap: 12px 16px;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .chart {
+    font-size: 12px;
+  }
+
+  .chart.wide {
+    display: none;
+  }
+
+  .chart.narrow {
+    display: block;
+  }
+}
+
+@media (max-width: 380px) {
+  .bar {
+    font-size: 14px;
+  }
+
+  .bar nav a {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+
+  .record summary > .verdicts {
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  .record summary > .count {
+    font-size: 13px;
   }
 }

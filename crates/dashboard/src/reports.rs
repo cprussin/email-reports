@@ -211,32 +211,30 @@ pub(crate) fn record(record: &Record, is_open: bool, is_on_sender: bool) -> Html
 /// Every check made, whether or not it counted.
 fn checks(record: &Record) -> Html {
     html! {
-        div.scroll {
-            table {
+            table.checks {
                 thead { tr { th { "Check" } th { "Domain" } th { "Selector" } th { "Result" } } }
                 tbody {
                     @for check in &record.dkim_auth {
                         tr {
                             td { "DKIM signature" }
                             td { (check.domain) }
-                            td { (check.selector) }
-                            td { (verdict(&check.result, &check.result)) }
+                            td data-label="Selector" { (check.selector) }
+                            td.result { (verdict(&check.result, &check.result)) }
                         }
                     }
                     @if record.dkim_auth.is_empty() {
-                        tr { td { "DKIM signature" } td.muted colspan="3" { "None" } }
+                        tr { td { "DKIM signature" } td.result.muted colspan="3" { "None" } }
                     }
                     @for check in &record.spf_auth {
                         tr {
                             td { "SPF" }
                             td { (check.domain) }
                             td {}
-                            td { (verdict(&check.result, &check.result)) }
+                            td.result { (verdict(&check.result, &check.result)) }
                         }
                     }
                 }
             }
-        }
         p.muted {
             "To count towards DMARC, a check has to pass for " (record.domain)
             " itself, or for a related domain if the policy allows it."
@@ -285,8 +283,7 @@ fn policy(policy: &Policy) -> Html {
                 (number(policy.failures)) " failed."
             }
             @if !policy.details.is_empty() {
-                div.scroll {
-                    table {
+                    table.pairs {
                         thead {
                             tr {
                                 th { "What went wrong" }
@@ -298,7 +295,6 @@ fn policy(policy: &Policy) -> Html {
                         }
                         tbody { @for failure in &policy.details { (self::failure(failure)) } }
                     }
-                }
             }
         }
     }
@@ -315,10 +311,10 @@ fn failure(failure: &Failure) -> Html {
                 strong { (failure.kind) }
                 @if let Some(meaning) = meaning(&failure.kind) { div.muted { (meaning) } }
             }
-            td.number { (number(failure.sessions)) }
-            td { (ours.unwrap_or("–")) }
-            td { (failure.sending_ip.as_deref().unwrap_or("–")) }
-            td { (failure.reason.as_deref().unwrap_or("–")) }
+            td.number data-label="Sessions" { (number(failure.sessions)) }
+            td data-label="Our server" { (ours.unwrap_or("–")) }
+            td data-label="Their server" { (failure.sending_ip.as_deref().unwrap_or("–")) }
+            td data-label="Their note" { (failure.reason.as_deref().unwrap_or("–")) }
         }
     }
 }

@@ -82,8 +82,7 @@ fn width(part: u64, whole: u64) -> u64 {
 
 pub(crate) fn senders(senders: &[Sender], filter: &Filter) -> Html {
     html! {
-        div.scroll {
-            table.rows {
+            table.rows.senders {
                 thead {
                     tr {
                         th { "Sender" }
@@ -103,23 +102,21 @@ pub(crate) fn senders(senders: &[Sender], filter: &Filter) -> Html {
                                     div.muted { (name) }
                                 }
                             }
-                            td { (category(sender.category)) }
-                            td { (sender.domain) }
-                            td.number { (number(sender.count)) }
-                            td.number { (number(sender.delivered)) }
-                            td { (day(&sender.last)) }
+                            td.kind { (category(sender.category)) }
+                            td.domain { span.narrow { "as " } (sender.domain) }
+                            td.number.total { (number(sender.count)) (unit(sender.count, "message", "messages")) }
+                            td.number.delivered { (number(sender.delivered)) span.narrow { " delivered" } }
+                            td.day { (day(&sender.last)) }
                         }
                     }
                 }
             }
-        }
     }
 }
 
 pub(crate) fn reports(reports: &[Report]) -> Html {
     html! {
-        div.scroll {
-            table.rows {
+            table.rows.reports {
                 thead {
                     tr {
                         th { "Reporter" }
@@ -134,17 +131,27 @@ pub(crate) fn reports(reports: &[Report]) -> Html {
                     @for report in reports {
                         tr {
                             td { a.row href={ "/reports/" (report.id) } { (report.org) } }
-                            td { (day(&report.day)) }
-                            td { (result(report)) }
-                            td { span class={ "tag " (report.kind.as_str()) } { (kind(report.kind)) } }
-                            td { (report.domain) }
-                            td.number { (number(report.total)) }
+                            td.day { (day(&report.day)) }
+                            td.result { (result(report)) }
+                            td.kind { span class={ "tag " (report.kind.as_str()) } { (kind(report.kind)) } }
+                            td.domain { (report.domain) }
+                            td.number.total {
+                                (number(report.total))
+                                @match report.kind {
+                                    ReportKind::Dmarc => (unit(report.total, "message", "messages")),
+                                    ReportKind::Tls => (unit(report.total, "session", "sessions")),
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
     }
+}
+
+/// What a number counts, for a phone, where columns have no headings.
+fn unit(count: u64, one: &str, many: &str) -> Html {
+    html! { span.narrow { " " (if count == 1 { one } else { many }) } }
 }
 
 pub(crate) const fn kind(kind: ReportKind) -> &'static str {
