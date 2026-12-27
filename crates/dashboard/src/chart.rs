@@ -6,7 +6,31 @@ use crate::Day;
 use crate::data::FAILURES;
 use crate::parts::{day as short, label, number};
 
-const WIDTH: f64 = 960.0;
+/// How a chart is drawn. Its text would be too small to read if it shrank to
+/// fit a phone, so a phone gets its own.
+struct Size {
+    class: &'static str,
+    width: f64,
+    /// Dates written under the axis.
+    labels: usize,
+    has_tips: bool,
+}
+
+const SIZES: [Size; 2] = [
+    Size {
+        class: "chart wide",
+        width: 960.0,
+        labels: 6,
+        has_tips: true,
+    },
+    Size {
+        class: "chart narrow",
+        width: 340.0,
+        labels: 4,
+        has_tips: false,
+    },
+];
+
 const HEIGHT: f64 = 240.0;
 
 /// Room for the axis's numbers.
@@ -25,9 +49,6 @@ const GAP: f64 = 2.0;
 
 const RADIUS: f64 = 4.0;
 
-/// Dates written under the axis.
-const LABELS: usize = 6;
-
 /// One part of a column.
 struct Part {
     class: usize,
@@ -42,63 +63,69 @@ pub(crate) fn render(days: &[Day], link: &dyn Fn(&str) -> String) -> Html {
     if most == 0 {
         return html! { p.muted { "None in this period." } };
     }
-    let top = round_up(most);
-    let slot = (WIDTH - LEFT) / float(days.len());
-    let width = (slot - GAP).clamp(1.0, MAX_COLUMN);
-    let label_every = days.len().div_ceil(LABELS).max(1);
-    let baseline = HEIGHT - BOTTOM;
     html! {
         ul.legend {
             @for (index, category) in FAILURES.iter().enumerate() {
                 li { span class={ "key series-" (index) } {} (label(*category)) }
             }
         }
-        div.scroll {
-        svg.chart viewBox={ "0 0 " (WIDTH) " " (HEIGHT) } aria-label="DMARC failures by day" {
+        @for size in &SIZES { (draw(size, days, round_up(most), link)) }
+        details {
+            summary { "As a list" }
+            table.rows.pairs {
+                thead {
+                    tr {
+                        th { "Day" }
+                        @for category in FAILURES { th.number { (label(category)) } }
+                    }
+                }
+                tbody {
+                    @for day in days.iter().rev().filter(|day| day.failures() > 0) {
+                        tr {
+                            td { a.row href=(link(&day.date)) { (short(&day.date)) } }
+                            @for category in FAILURES {
+                                td.number.zero[day.of(category) == 0] data-label=(label(category)) { (number(day.of(category))) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw(size: &Size, days: &[Day], top: u64, link: &dyn Fn(&str) -> String) -> Html {
+    let end = size.width;
+    let slot = (end - LEFT) / float(days.len());
+    let width = (slot - GAP).clamp(1.0, MAX_COLUMN);
+    let label_every = days.len().div_ceil(size.labels).max(1);
+    let baseline = HEIGHT - BOTTOM;
+    html! {
+        svg class=(size.class) viewBox={ "0 0 " (end) " " (HEIGHT) } aria-label="DMARC failures by day" {
             @for (value, y) in [(top, TOP), (top.div_euclid(2), f64::midpoint(TOP, baseline))] {
                 @if value == top || top.is_multiple_of(2) {
-                    line.grid x1=(LEFT) x2=(WIDTH) y1=(y) y2=(y) {}
+                    line.grid x1=(LEFT) x2=(end) y1=(y) y2=(y) {}
                     text.axis x=(LEFT - 8.0) y=(y + 4.0) text-anchor="end" { (number(value)) }
                 }
             }
-            line.baseline x1=(LEFT) x2=(WIDTH) y1=(baseline) y2=(baseline) {}
+            line.baseline x1=(LEFT) x2=(end) y1=(baseline) y2=(baseline) {}
             @for (index, day) in days.iter().enumerate() {
                 @let x = float(index).mul_add(slot, LEFT);
-                a.day href=[(day.failures() > 0).then(|| link(&day.date))] {
+                @let has_failures = day.failures() > 0;
+                a.day href=[has_failures.then(|| link(&day.date))]
+                    aria-label=[has_failures.then(|| describe(day))] {
                     rect.hit x=(x) y=(TOP) width=(slot) height=(baseline - TOP) {}
                     @for part in parts(day, top) {
                         path class={ "series-" (part.class) }
                             d=(column(x + (slot - width) / 2.0, width, &part)) {}
                     }
-                    text.tip x=(WIDTH) y="14" text-anchor="end" { (describe(day)) }
+                    @if size.has_tips {
+                        text.tip x=(end) y="14" text-anchor="end" { (describe(day)) }
+                    }
                 }
                 @if index.is_multiple_of(label_every) {
                     text.axis x=(x + slot / 2.0) y=(HEIGHT - 6.0) text-anchor="middle" {
                         (short(&day.date))
-                    }
-                }
-            }
-        }
-        }
-        details {
-            summary { "As a table" }
-            div.scroll {
-                table {
-                    thead {
-                        tr {
-                            th { "Day" }
-                            @for category in FAILURES { th.number { (label(category)) } }
-                        }
-                    }
-                    tbody {
-                        @for day in days.iter().rev().filter(|day| day.failures() > 0) {
-                            tr {
-                                td { (short(&day.date)) }
-                                @for category in FAILURES {
-                                    td.number { (number(day.of(category))) }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -230,6 +257,13 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert!((parts[1].y - super::TOP).abs() < 0.001);
         assert!(parts[1].is_top && !parts[0].is_top);
+    }
+
+    #[test]
+    fn a_phone_gets_its_own_chart() {
+        let chart = render(&[day(1, 0)], &str::to_owned).into_string();
+        assert!(chart.contains("class=\"chart wide\""));
+        assert!(chart.contains("class=\"chart narrow\""));
     }
 
     #[test]

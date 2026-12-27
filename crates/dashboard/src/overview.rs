@@ -164,8 +164,7 @@ fn domains(domains: &[Domain], filter: &Filter) -> Html {
             @if domains.is_empty() {
                 p.muted { "No reports in this period." }
             } @else {
-                div.scroll {
-                    table.rows {
+                    table.rows.domains {
                         thead {
                             tr {
                                 th { "Domain" }
@@ -184,18 +183,17 @@ fn domains(domains: &[Domain], filter: &Filter) -> Html {
                                             (domain.domain)
                                         }
                                     }
-                                    td { (meter(domain.passed, domain.messages)) }
-                                    td.number { (number(domain.messages)) }
-                                    td.number { (number(domain.unknown)) }
-                                    td.number {
+                                    td.share data-label="Passed DMARC" { (meter(domain.passed, domain.messages)) }
+                                    td.number data-label="Messages" { (number(domain.messages)) }
+                                    td.number data-label="Unknown" { (number(domain.unknown)) }
+                                    td.number data-label="TLS sessions" {
                                         (number(domain.tls_successes.saturating_add(domain.tls_failures)))
                                     }
-                                    td.number { (number(domain.tls_failures)) }
+                                    td.number data-label="TLS failures" { (number(domain.tls_failures)) }
                                 }
                             }
                         }
                     }
-                }
             }
         }
     }
